@@ -10,7 +10,7 @@ import unittest
 import sys
 from pathlib import Path
 from unittest.mock import patch, MagicMock
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # Add parent directory to path to import apps
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -70,16 +70,18 @@ class TestQueryNoEndtime(unittest.TestCase):
         self.assertIn("te", query)
         self.assertEqual(query["te"], {"$gt": datetime(2025, 12, 1, 0, 0, 0)})
         
-        # Should NOT have ts constraint (because end is None)
-        self.assertNotIn("ts", query)
+        # No end: ts gets only the lower bound (start - MAX_SEGMENT_DAYS), no $lt
+        self.assertEqual(
+            query["ts"],
+            {"$gte": datetime(2025, 12, 1) - timedelta(days=wfcatalog_client.settings.max_segment_days)},
+        )
         
         # Verify find was called with the correct query
         mock_collection.find.assert_called_once()
         actual_query = mock_collection.find.call_args[0][0]
         
         # The actual query should NOT contain {"ts": {"$lt": None}}
-        if "ts" in actual_query:
-            self.assertIsNotNone(actual_query["ts"].get("$lt"))
+        self.assertNotIn("$lt", actual_query["ts"])
 
 
 if __name__ == "__main__":

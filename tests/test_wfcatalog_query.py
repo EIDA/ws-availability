@@ -108,7 +108,8 @@ class TestWFCatalogQuery(unittest.TestCase):
             # So if end input is 2023-01-20, cropped end is 2023-01-21 00:00:00
             expected_end = params[0]["end"].replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
             
-            self.assertEqual(qry["ts"], {"$lt": expected_end})
+            margin = timedelta(days=wfcatalog_client.settings.max_segment_days)
+            self.assertEqual(qry["ts"], {"$gte": params[0]["start"] - margin, "$lt": expected_end})
             self.assertEqual(qry["te"], {"$gt": params[0]["start"]})
 
     def test_fanout_disabled_runs_single_query(self):
@@ -274,6 +275,56 @@ class TestBuildQueryFieldOrder(unittest.TestCase):
         qry = wfcatalog_client._build_query(params, datetime(2024, 1, 1), datetime(2024, 2, 1))
         # Only the kept indexed fields, in index order.
         self.assertEqual(list(qry.keys()), ["net", "loc", "ts", "te"])
+
+
+
+class TestTimeFilterLowerBound(unittest.TestCase):
+    """The overlap filter must give the index a lower bound on ts (Sentry:
+    a one-day request scanned each channel's whole history and was killed
+    by the 600 s Gunicorn timeout)."""
+
+    PARAMS = {"network": "HL", "station": "*", "location": "*", "channel": "HHZ", "quality": "*"}
+
+    def test_ts_has_lower_bound_of_max_segment_days(self):
+        with patch.object(wfcatalog_client.settings, "max_segment_days", 2):
+            qry = wfcatalog_client._build_query(
+                self.PARAMS, datetime(2016, 11, 6), datetime(2016, 11, 7))
+        self.assertEqual(qry["ts"], {"$gte": datetime(2016, 11, 4), "$lt": datetime(2016, 11, 7)})
+        self.assertEqual(qry["te"], {"$gt": datetime(2016, 11, 6)})
+
+    def test_zero_disables_lower_bound(self):
+        with patch.object(wfcatalog_client.settings, "max_segment_days", 0):
+            qry = wfcatalog_client._build_query(
+                self.PARAMS, datetime(2016, 11, 6), datetime(2016, 11, 7))
+        self.assertEqual(qry["ts"], {"$lt": datetime(2016, 11, 7)})
+
+    def test_no_start_means_no_lower_bound(self):
+        qry = wfcatalog_client._build_query(self.PARAMS, None, datetime(2016, 11, 7))
+        self.assertEqual(qry["ts"], {"$lt": datetime(2016, 11, 7)})
+        self.assertNotIn("te", qry)
+
+    def test_segment_crossing_midnight_still_matches(self):
+        """A segment that starts the evening before the window must be kept."""
+        with patch.object(wfcatalog_client.settings, "max_segment_days", 2):
+            qry = wfcatalog_client._build_query(
+                self.PARAMS, datetime(2016, 11, 6), datetime(2016, 11, 7))
+        ts, te = datetime(2016, 11, 5, 22), datetime(2016, 11, 6, 3)
+        self.assertTrue(qry["ts"]["$gte"] <= ts < qry["ts"]["$lt"] and te > qry["te"]["$gt"])
+
+    def test_fanout_shards_carry_lower_bound(self):
+        db = MagicMock()
+        db.availability.find.return_value.limit.return_value = []
+        with patch.object(wfcatalog_client.settings, "max_segment_days", 2):
+            wfcatalog_client._run_shard(
+                db, {"net": {"$in": ["HL"]}}, datetime(2024, 2, 1), datetime(2024, 3, 1), False)
+        qry = db.availability.find.call_args[0][0]
+        self.assertEqual(qry["ts"], {"$gte": datetime(2024, 1, 30), "$lt": datetime(2024, 3, 1)})
+        self.assertEqual(qry["te"], {"$gt": datetime(2024, 2, 1)})
+
+    def test_negative_margin_rejected(self):
+        from apps.settings import Settings
+        with self.assertRaises(Exception):
+            Settings(MAX_SEGMENT_DAYS=-1)
 
 
 if __name__ == '__main__':

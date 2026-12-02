@@ -183,12 +183,32 @@ def _build_query(params: dict, start: datetime | None, end: datetime | None) -> 
         qry["loc"] = {"$in": params["location"].split(",")}
     if params["channel"] != "*":
         qry["cha"] = {"$in": params["channel"].split(",")}
-    if end is not None:
-        qry["ts"] = {"$lt": end}
-    if start is not None:
-        qry["te"] = {"$gt": start}
+    qry.update(_time_filter(start, end))
     if params["quality"] != "*":
         qry["qlt"] = {"$in": params["quality"].split(",")}
+    return qry
+
+
+def _time_filter(start: datetime | None, end: datetime | None) -> dict:
+    """Overlap filter on [start, end): ts < end AND te > start.
+
+    `te > start` alone gives the index no lower bound on `ts`, so MongoDB
+    would scan every record of each matching channel from the start of the
+    archive (Sentry: one-day request killed by the 600 s Gunicorn timeout).
+    The availability view stores segments cut per day, so a segment that
+    overlaps the window cannot start more than max_segment_days before it.
+    max_segment_days = 0 turns the bound off.
+    """
+    qry: dict = {}
+    ts: dict = {}
+    if start is not None and settings.max_segment_days > 0:
+        ts["$gte"] = start - timedelta(days=settings.max_segment_days)
+    if end is not None:
+        ts["$lt"] = end
+    if ts:
+        qry["ts"] = ts
+    if start is not None:
+        qry["te"] = {"$gt": start}
     return qry
 
 
@@ -228,8 +248,7 @@ def _run_shard(
 ) -> list[list[Any]]:
     """Execute a single time-window shard and return restricted-filtered rows."""
     shard_qry = dict(qry_base)
-    shard_qry["te"] = {"$gt": w_start}
-    shard_qry["ts"] = {"$lt": w_end}
+    shard_qry.update(_time_filter(w_start, w_end))
 
     with _sentry_span(
         "db.mongo.shard",

@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     # Resource Limits
     max_data_rows: int = Field(2_500_000, alias="MAX_DATA_ROWS")
     max_streams: int = Field(2000, alias="MAX_STREAMS")
+    # Longest stored segment, in days. Bounds the index scan on `ts`;
+    # 0 disables the bound (slow: scans each channel's whole history).
+    max_segment_days: int = Field(2, ge=0, alias="MAX_SEGMENT_DAYS")
 
     # Parallel time-window fan-out for MongoDB queries.
     # When enabled, mongo_request splits ranges >= fanout_min_days into shards
@@ -95,6 +98,7 @@ def load_legacy_config():
             "CACHE_INVENTORY_KEY": getattr(Config, "CACHE_INVENTORY_KEY", None),
             "CACHE_INVENTORY_PERIOD": getattr(Config, "CACHE_INVENTORY_PERIOD", None),
             "CACHE_RESP_PERIOD": getattr(Config, "CACHE_RESP_PERIOD", None),
+            "MAX_SEGMENT_DAYS": getattr(Config, "MAX_SEGMENT_DAYS", None),
         }
     except ImportError:
         return {}
