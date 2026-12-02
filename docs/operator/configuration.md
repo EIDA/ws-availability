@@ -31,6 +31,7 @@ Everything lives in `config.py` (copied from `config.py.sample`, gitignored so u
 
 - **Workers** — set `GUNICORN_WORKERS` in `config.py` (default `1`). `gunicorn.conf.py` reads it at startup. Raise if you have CPU/RAM headroom.
 - **Row/stream caps** — `MAX_DATA_ROWS` (default 2.5M) and `MAX_STREAMS` (default 2000) env vars guard against oversized requests (HTTP 413).
+- **Longest segment** — `MAX_SEGMENT_DAYS` (default `2`). The availability view stores segments cut per day, so a segment overlapping the requested window cannot start more than this many days before it. The query uses this as a lower bound on `ts`, so MongoDB reads only the requested days instead of each channel's whole history. If any stored segment in your `availability` collection is longer, raise it; `0` turns the bound off (correct but slow).
 
 ### Parallel fan-out
 
