@@ -73,7 +73,9 @@ class TestDataAccess(unittest.TestCase):
             cursor = MagicMock()
             cursor.limit.return_value = iter(["fake_cursor"])
             self.mock_collection.find.return_value = cursor
-            self.mock_apply_restricted.return_value = ["fake_result"]
+            self.mock_apply_restricted.return_value = [
+                ["NL", "HGN", "--", "BHZ", "D", 100.0, datetime(2023, 1, 1), datetime(2023, 1, 2), None, "OPEN"]
+            ]
             
             # Act
             queries, results = wfcatalog_client.mongo_request(params)

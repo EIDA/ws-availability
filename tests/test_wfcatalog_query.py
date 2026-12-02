@@ -239,6 +239,70 @@ class TestWFCatalogQuery(unittest.TestCase):
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0][6], valid_segment["ts"]) # Index 6 is start time
 
+    def _seg(self, ts, te):
+        return {
+            "net": "NL", "sta": "HGN", "loc": "--", "cha": "BHZ", "qlt": "D", "srate": 100.0,
+            "ts": ts, "te": te, "created": datetime(2024, 1, 1), "count": 1, "restr": "OPEN",
+        }
+
+    def _request(self, start, end, docs):
+        params = [{
+            "network": "NL", "station": "HGN", "location": "--", "channel": "BHZ", "quality": "D",
+            "start": start, "end": end,
+        }]
+        with patch('apps.wfcatalog_client._expand_wildcards', side_effect=lambda x: x):
+            self._set_find_results(docs)
+            _, rows = wfcatalog_client.mongo_request(params)
+        return [(r[6], r[7]) for r in rows]
+
+    def test_drops_segments_of_the_day_after_a_midnight_endtime(self):
+        """endtime=2016-11-07 must not return segments from 7 Nov (they came
+        out as "2016-11-07T05:36:34 2016-11-07T00:00:00")."""
+        d = datetime
+        docs = [
+            self._seg(d(2016, 11, 6, 21, 10, 51), d(2016, 11, 7)),
+            self._seg(d(2016, 11, 7, 5, 36, 34), d(2016, 11, 7, 8, 24, 29)),
+            self._seg(d(2016, 11, 7, 9, 0, 36), d(2016, 11, 7, 10, 20, 40)),
+        ]
+        rows = self._request(d(2016, 11, 6), d(2016, 11, 7), docs)
+        self.assertEqual(rows, [(d(2016, 11, 6, 21, 10, 51), d(2016, 11, 7))])
+
+    def test_sub_day_window_keeps_only_overlapping_segments(self):
+        d = datetime
+        docs = [
+            self._seg(d(2016, 11, 6, 0, 0), d(2016, 11, 6, 5, 0)),    # before 06:00
+            self._seg(d(2016, 11, 6, 5, 30), d(2016, 11, 6, 7, 0)),   # crosses 06:00
+            self._seg(d(2016, 11, 6, 8, 0), d(2016, 11, 6, 13, 0)),   # crosses 12:00
+            self._seg(d(2016, 11, 6, 14, 0), d(2016, 11, 7, 0, 0)),   # after 12:00
+        ]
+        rows = self._request(d(2016, 11, 6, 6), d(2016, 11, 6, 12), docs)
+        self.assertEqual([r[0] for r in rows], [d(2016, 11, 6, 5, 30), d(2016, 11, 6, 8, 0)])
+
+    def test_segments_touching_the_window_edges_are_dropped(self):
+        d = datetime
+        docs = [
+            self._seg(d(2016, 11, 5), d(2016, 11, 6)),   # ends exactly at start
+            self._seg(d(2016, 11, 6), d(2016, 11, 7)),   # the requested day
+            self._seg(d(2016, 11, 7), d(2016, 11, 8)),   # starts exactly at end
+        ]
+        rows = self._request(d(2016, 11, 6), d(2016, 11, 7), docs)
+        self.assertEqual(rows, [(d(2016, 11, 6), d(2016, 11, 7))])
+
+
+class TestDropOutsideWindow(unittest.TestCase):
+
+    @staticmethod
+    def row(ts, te):
+        return ["NL", "HGN", "--", "BHZ", "D", 100.0, ts, te, None, "OPEN"]
+
+    def test_open_ended_window(self):
+        d = datetime
+        rows = [self.row(d(2020, 1, 1), d(2020, 1, 2)), self.row(d(2020, 1, 3), d(2020, 1, 4))]
+        f = wfcatalog_client._drop_outside_window
+        self.assertEqual(f(rows, None, None), rows)
+        self.assertEqual(f(rows, d(2020, 1, 2), None), rows[1:])
+        self.assertEqual(f(rows, None, d(2020, 1, 3)), rows[:1])
+
 
 class TestBuildQueryFieldOrder(unittest.TestCase):
     """Lock in the #51 fix: query field order must match the compound index

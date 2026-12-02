@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .restriction import RestrictionInventory
-from .globals import Error
+from .globals import Error, START, END
 
 try:
     import sentry_sdk
@@ -150,7 +150,7 @@ def mongo_request(paramslist: list[dict]) -> tuple[list[dict], list[list[Any]]]:
             if _should_fanout(start, end):
                 shard_results = _run_fanout(db, qry, start, end, include_restricted)
                 for shard in shard_results:
-                    result += shard
+                    result += _drop_outside_window(shard, params["start"], params["end"])
                     if len(result) > settings.max_data_rows:
                         # Stop early: the row cap is enforced in get_output().
                         break
@@ -159,7 +159,8 @@ def mongo_request(paramslist: list[dict]) -> tuple[list[dict], list[list[Any]]]:
                 cursor = db.availability.find(
                     qry, projection=PROJ
                 ).limit(settings.max_data_rows + 1)
-                result += _apply_restricted_bit(cursor, include_restricted)
+                rows = _apply_restricted_bit(cursor, include_restricted)
+                result += _drop_outside_window(rows, params["start"], params["end"])
 
     # Result needs to be sorted, this seems to be required by the fusion step
     result.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4]))
@@ -284,6 +285,23 @@ def _run_fanout(
                 windows,
             )
         )
+
+
+def _drop_outside_window(
+    rows: list[list[Any]], start: datetime | None, end: datetime | None
+) -> list[list[Any]]:
+    """Keep only the rows that overlap the requested [start, end).
+
+    crop_datetimes() widens the query to whole days (and always adds a day
+    to `end`), so MongoDB also returns segments outside the requested
+    window. select_columns() only trims the edges of each row, so such a
+    segment came out with its end before its start, e.g. a request ending
+    2016-11-07 showed "2016-11-07T05:36:34 2016-11-07T00:00:00".
+    """
+    return [
+        row for row in rows
+        if (end is None or row[START] < end) and (start is None or row[END] > start)
+    ]
 
 
 def crop_datetimes(params: dict) -> tuple[datetime | None, datetime | None]:
